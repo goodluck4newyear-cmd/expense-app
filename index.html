@@ -168,8 +168,17 @@ async function cloudPush(force){
   catch(e){cloudFail(e instanceof Response?e:null)}
   finally{cloudBusy=false}
   refreshCloud();if(cm().dirty&&!cm().error)cloudT=setTimeout(cloudPush,60000);return false}
-async function cloudPull(){const r=await fetch(CLOUD_API+'?t='+Date.now(),{headers:{...cloudHeaders(),Accept:'application/vnd.github.raw+json'},cache:'no-store'});
-  if(r.status===404)throw new Error('none');if(!r.ok){cloudFail(r);throw new Error('http')}return r.json()}
+async function cloudPull(){
+  const H={...cloudHeaders(),Accept:'application/vnd.github.raw+json'};
+  const r=await fetch(CLOUD_API+'?t='+Date.now(),{headers:H,cache:'no-store'});
+  if(r.status===404)throw new Error('none');if(!r.ok){cloudFail(r);throw new Error('http')}
+  const d=await r.json(),arr=Array.isArray(d)?d:d.items;if(Array.isArray(arr)&&arr.length)return arr;
+  // 最新の控えが空なら、GitHubに残っている過去の版から、記録が入っている一番新しいものを探す
+  const cr=await fetch('https://api.github.com/repos/'+CLOUD_OWNER+'/'+CLOUD_REPO+'/commits?path='+CLOUD_FILE+'&per_page=30&t='+Date.now(),{headers:cloudHeaders(),cache:'no-store'});
+  if(!cr.ok)return[];
+  for(const c of await cr.json()){try{const fr=await fetch(CLOUD_API+'?ref='+c.sha,{headers:H,cache:'no-store'});if(!fr.ok)continue;
+    const x=await fr.json(),a=Array.isArray(x)?x:x.items;if(Array.isArray(a)&&a.length)return a}catch(e){}}
+  return[]}
 function cloudState(){const m=cm();
   if(!m.token)return{text:'まだ設定していません。設定すると、記入のたびに自動でクラウド（あなただけが見られるGitHubの非公開リポジトリ「'+CLOUD_REPO+'」）に保存します。経費帳簿アプリと同じ鍵が使えます。'};
   if(m.error)return{bad:true,text:m.error};
@@ -269,9 +278,9 @@ $('main').addEventListener('click',async e=>{
   const r=e.target.closest('.row');if(r){openSheet(items.find(x=>x.id===r.dataset.id));return}
   const mr=e.target.closest('.mrow');if(mr){cur=mr.dataset.m;tab='list';render();$('main').scrollTop=0;return}
   if(e.target.closest('#cloudSet')){cloudSetup($('cloudTok').value.trim());return}
-  if(e.target.closest('#cloudNow')){setCm({dirty:true,edit:Date.now(),error:''});toast('保存しています…');const ok=await cloudPush(true);toast(ok?'クラウドに保存しました':'保存できませんでした');render();return}
+  if(e.target.closest('#cloudNow')){if(!items.length){toast('記録が0件のため保存しませんでした。先に「クラウドから戻す」を押してください');return}setCm({dirty:true,edit:Date.now(),error:''});toast('保存しています…');const ok=await cloudPush(true);toast(ok?'クラウドに保存しました':'保存できませんでした');render();return}
   if(e.target.closest('#cloudRestore')){toast('読み込んでいます…');
-    try{const d=await cloudPull();const arr=Array.isArray(d)?d:d.items;if(!Array.isArray(arr)||!arr.length){toast('クラウドにまだデータがありません');return}
+    try{const arr=await cloudPull();if(!arr.length){toast('クラウドにまだデータがありません');return}
       await backup();items=[];const n=merge(arr);render();toast(n+'件をクラウドから戻しました')}
     catch(err){toast(err.message==='none'?'クラウドにまだデータがありません':'クラウドから読めませんでした')}return}
   if(e.target.closest('#cloudOff')){setCm({token:'',error:'',dirty:false,sha:undefined});toast('鍵を外しました。クラウドへの保存を止めました');render();return}
@@ -311,7 +320,7 @@ addEventListener('claude:export',e=>e.detail.setRows('#main',items.slice().sort(
 items=lsLoad();
 render();
 // 新しい版が公開されていたら自動で切り替える（古い版のキャッシュ対策）
-const APP_VER='2026-12-20e';
+const APP_VER='2026-12-20f';
 async function checkVer(){try{const t=await (await fetch(location.pathname+'?t='+Date.now(),{cache:'no-store'})).text();const m=t.match(/APP_VER='([^']+)'/);
   if(m&&m[1]!==APP_VER&&sessionStorage.getItem('ver-try')!==m[1]){sessionStorage.setItem('ver-try',m[1]);location.replace(location.pathname+'?v='+encodeURIComponent(m[1]))}}catch(e){}}
 checkVer();document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkVer()});
