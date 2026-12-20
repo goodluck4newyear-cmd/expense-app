@@ -130,7 +130,26 @@ const LS='expense-log-v1';
 let items=[],cur=today().slice(0,7),tab='list',col=null,editing=null,cat=CATS[0],delArm=false,online=false;
 
 function lsLoad(){try{return JSON.parse(localStorage.getItem(LS)||'[]')}catch(e){return[]}}
-function lsSave(){try{localStorage.setItem(LS,JSON.stringify(items))}catch(e){}backup()}
+function lsSave(){try{localStorage.setItem(LS,JSON.stringify(items))}catch(e){}backup();pushDrive()}
+// Google Drive（スプレッドシート）へ自動保存
+const GS='expense-gs-url',GST='expense-gs-last';
+const gsUrl=()=>{try{return localStorage.getItem(GS)||''}catch(e){return''}};
+let driveMsg='',pushT=null,pushing=false,again=false;
+function pushDrive(){const u=gsUrl();if(!u)return;clearTimeout(pushT);pushT=setTimeout(doPush,800)}
+async function doPush(){const u=gsUrl();if(!u)return;if(pushing){again=true;return}pushing=true;
+  try{const r=await fetch(u,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({items})});const j=await r.json();if(!j.ok)throw 0;
+    const t=Date.now();try{localStorage.setItem(GST,String(t))}catch(e){}driveMsg='';if(tab==='more')render()}
+  catch(e){driveMsg='Google Driveに保存できませんでした。電波の良いところで開き直すと再度保存します。';if(tab==='more')render()}
+  finally{pushing=false;if(again){again=false;doPush()}}}
+async function pullDrive(first){const u=gsUrl();if(!u)return false;
+  try{const j=await (await fetch(u+(u.includes('?')?'&':'?')+'t='+Date.now(),{cache:'no-store'})).json();if(!j.ok)throw 0;
+    const last=Number(localStorage.getItem(GST)||0),ids=new Set(j.items.map(x=>x.id));
+    const pend=items.filter(x=>!ids.has(x.id)&&(first||(x.ts||0)>last));
+    const before=JSON.stringify(items);items=j.items.concat(pend);
+    try{localStorage.setItem(LS,JSON.stringify(items))}catch(e){}
+    if(pend.length)doPush();else{try{localStorage.setItem(GST,String(Date.now()))}catch(e){}}
+    if(JSON.stringify(items)!==before)backup();driveMsg='';render();return true}
+  catch(e){driveMsg='Google Driveにつながりませんでした。URLを確かめてください。';render();return false}}
 // 自動バックアップ：保存のたびに端末内の別の保管場所（IndexedDB）へ控えを残す（最新30回分）
 function idb(){return new Promise((ok,ng)=>{const r=indexedDB.open('expense-backup',1);r.onupgradeneeded=()=>r.result.createObjectStore('snaps',{keyPath:'t'});r.onsuccess=()=>ok(r.result);r.onerror=()=>ng(r.error)})}
 async function backup(){try{const db=await idb(),tx=db.transaction('snaps','readwrite'),st=tx.objectStore('snaps');
@@ -184,10 +203,16 @@ function render(){
     ${ent.length?`<h2>カテゴリ別（${+m}月）</h2>`+ent.map(([c,v])=>`<div class="bar"><span>${esc(c)}</span><i style="width:${Math.max(2,v/max*100)}%"></i><span class="n">${yen(v)}</span></div>`).join(''):''}
     <h2>月ごとの支出</h2>${mon.length?mon.map(([k,v])=>`<button class="bar mrow${k===cur?' cur':''}" data-m="${esc(k)}"><span>${+k.slice(0,4)}年${+k.slice(5)}月</span><i style="width:${Math.max(2,v/mmax*100)}%"></i><span class="n">${yen(v)}</span></button>`).join(''):'<p class="empty">まだ記録がありません。</p>'}</div>`;
   }else{
-    main.innerHTML=`<button class="tool" id="copy">${+m}月の記録をCSVでコピー</button><button class="tool" id="copyall">すべての記録をCSVでコピー</button><textarea id="imp" rows="5" placeholder="ここにCSV（日付,カテゴリ,内容,金額）を貼り付け" style="width:100%;box-sizing:border-box;margin-top:12px;padding:10px;border:1px solid #ccc;border-radius:10px;font:inherit"></textarea><button class="tool" id="doimp" type="button">貼り付けたデータを取り込む</button><button class="tool" id="dl" type="button">バックアップをファイルに保存</button><p class="note">${online?'記録はアカウントに保存され、スマホでもPCでも同じ内容が見られます。':'記録はこの端末に保存し、記入のたびに自動でバックアップ（最新30回分）を取っています。機種変更の前などは「バックアップをファイルに保存」で控えを残してください。'}</p>`;
+    main.innerHTML=`<button class="tool" id="copy">${+m}月の記録をCSVでコピー</button><button class="tool" id="copyall">すべての記録をCSVでコピー</button><textarea id="imp" rows="5" placeholder="ここにCSV（日付,カテゴリ,内容,金額）を貼り付け" style="width:100%;box-sizing:border-box;margin-top:12px;padding:10px;border:1px solid #ccc;border-radius:10px;font:inherit"></textarea><button class="tool" id="doimp" type="button">貼り付けたデータを取り込む</button><button class="tool" id="dl" type="button">バックアップをファイルに保存</button>${driveHtml()}<p class="note">${online?'記録はアカウントに保存され、スマホでもPCでも同じ内容が見られます。':'記録はこの端末に保存し、記入のたびに自動でバックアップ（最新30回分）を取っています。機種変更の前などは「バックアップをファイルに保存」で控えを残してください。'}</p>`;
   }
 }
 
+function driveHtml(){const u=gsUrl(),last=Number(localStorage.getItem(GST)||0),d=last?new Date(last):null;
+  const ts=d?`${d.getMonth()+1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`:'まだ';
+  return `<div style="padding:16px 14px;border-bottom:1px solid var(--line)"><div style="font-size:17px;font-weight:600;margin-bottom:6px">Google Driveに自動保存</div>`+
+  (u?`<p class="note" style="padding:0;margin:0 0 8px">接続中です。記入するたびにスプレッドシートへ保存します。最後に保存：${ts}</p><button type="button" id="gsoff" style="color:var(--warn);min-height:40px">接続を解除</button>`
+   :`<p class="note" style="padding:0;margin:0 0 8px">スプレッドシートのウェブアプリURLを貼り付けて「接続」を押してください。</p><input id="gsurl" type="url" placeholder="https://script.google.com/macros/s/…/exec" style="width:100%;height:44px;border:1px solid var(--line);border-radius:10px;padding:0 10px;background:var(--bg)"><button class="go" type="button" id="gson" style="margin-top:8px;height:44px">接続</button>`)+
+  (driveMsg?`<p class="note" style="padding:8px 0 0;color:var(--warn)">${esc(driveMsg)}</p>`:'')+`</div>`}
 function openSheet(x){
   editing=x?.id||null;delArm=false;
   $('amount').value=x?x.amount:'';$('item').value=x?x.item:'';$('date').value=x?x.date:(cur===today().slice(0,7)?today():cur+'-01');
@@ -207,6 +232,10 @@ $('mask').addEventListener('click',closeSheet);
 $('main').addEventListener('click',async e=>{
   const r=e.target.closest('.row');if(r){openSheet(items.find(x=>x.id===r.dataset.id));return}
   const mr=e.target.closest('.mrow');if(mr){cur=mr.dataset.m;tab='list';render();$('main').scrollTop=0;return}
+  if(e.target.closest('#gson')){const u=$('gsurl').value.trim();if(!/^https:\/\/script\.google(usercontent)?\.com\//.test(u)){toast('URLが正しくありません');return}
+    try{localStorage.setItem(GS,u);localStorage.removeItem(GST)}catch(err){}toast('接続しています…');
+    if(await pullDrive(true)){toast('Google Driveに接続しました')}else{try{localStorage.removeItem(GS)}catch(err){}render()}return}
+  if(e.target.closest('#gsoff')){try{localStorage.removeItem(GS);localStorage.removeItem(GST)}catch(err){}driveMsg='';render();toast('接続を解除しました');return}
   if(e.target.closest('#dl')){const q=s=>'"'+String(s).replace(/"/g,'""')+'"';
     const csv='\ufeff'+['日付,カテゴリ,内容,金額',...items.slice().sort((a,b)=>a.date.localeCompare(b.date)).map(x=>[x.date,q(x.cat),q(x.item),x.amount].join(','))].join('\n');
     const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='支出記録_'+today()+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);return}
@@ -243,10 +272,10 @@ addEventListener('claude:export',e=>e.detail.setRows('#main',items.slice().sort(
 items=lsLoad();
 render();
 // 新しい版が公開されていたら自動で切り替える（古い版のキャッシュ対策）
-const APP_VER='2026-12-20b';
+const APP_VER='2026-12-20c';
 async function checkVer(){try{const t=await (await fetch(location.pathname+'?t='+Date.now(),{cache:'no-store'})).text();const m=t.match(/APP_VER='([^']+)'/);
   if(m&&m[1]!==APP_VER&&sessionStorage.getItem('ver-try')!==m[1]){sessionStorage.setItem('ver-try',m[1]);location.replace(location.pathname+'?v='+encodeURIComponent(m[1]))}}catch(e){}}
-checkVer();document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkVer()});
+checkVer();pullDrive(false);document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkVer();pullDrive(false)}});
 // 端末の保存データが消えていたら、自動バックアップから元に戻す
 if(!items.length)lastBackup().then(b=>{if(b?.items?.length&&!items.length){items=b.items;try{localStorage.setItem(LS,JSON.stringify(items))}catch(e){}render();toast('バックアップから復元しました')}});
 (async()=>{
