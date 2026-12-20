@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>支出記録</title>
+<meta name="theme-color" content="#2f2f33">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="支出記録">
 <meta name="claude:search" content="スマホ向けのシンプルな支出記録アプリ。いつ・何に・いくら使ったかを＋ボタンから記録し、日ごとの一覧と月の合計、カテゴリ別の内訳と月ごとの支出合計の一覧、1月1日からの年間累計を見られる。黒い上部バーと下部タブのネイティブアプリ風の見た目。家計簿、出費メモ、支出管理。">
 <style>
 :root{color-scheme:light dark;
@@ -13,6 +18,7 @@
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
+html{background:var(--bar)}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
 button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
