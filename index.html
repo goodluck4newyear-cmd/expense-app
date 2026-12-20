@@ -130,33 +130,69 @@ const LS='expense-log-v1';
 let items=[],cur=today().slice(0,7),tab='list',col=null,editing=null,cat=CATS[0],delArm=false,online=false;
 
 function lsLoad(){try{return JSON.parse(localStorage.getItem(LS)||'[]')}catch(e){return[]}}
-function lsSave(){try{localStorage.setItem(LS,JSON.stringify(items))}catch(e){}backup();pushDrive()}
-// Google Drive（スプレッドシート）へ自動保存
-const GS='expense-gs-url',GST='expense-gs-last';
-const gsUrl=()=>{try{return localStorage.getItem(GS)||''}catch(e){return''}};
-let driveMsg='',pushT=null,pushing=false,again=false;
-function pushDrive(){const u=gsUrl();if(!u)return;clearTimeout(pushT);pushT=setTimeout(doPush,800)}
-async function doPush(){const u=gsUrl();if(!u)return;if(pushing){again=true;return}pushing=true;
-  try{const r=await fetch(u,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({items})});const j=await r.json();if(!j.ok)throw 0;
-    const t=Date.now();try{localStorage.setItem(GST,String(t))}catch(e){}driveMsg='';if(tab==='more')render()}
-  catch(e){driveMsg='Google Driveに保存できませんでした。電波の良いところで開き直すと再度保存します。';if(tab==='more')render()}
-  finally{pushing=false;if(again){again=false;doPush()}}}
-async function pullDrive(first){const u=gsUrl();if(!u)return false;
-  try{const j=await (await fetch(u+(u.includes('?')?'&':'?')+'t='+Date.now(),{cache:'no-store'})).json();if(!j.ok)throw 0;
-    const last=Number(localStorage.getItem(GST)||0),ids=new Set(j.items.map(x=>x.id));
-    const pend=items.filter(x=>!ids.has(x.id)&&(first||(x.ts||0)>last));
-    const before=JSON.stringify(items);items=j.items.concat(pend);
-    try{localStorage.setItem(LS,JSON.stringify(items))}catch(e){}
-    if(pend.length)doPush();else{try{localStorage.setItem(GST,String(Date.now()))}catch(e){}}
-    if(JSON.stringify(items)!==before)backup();driveMsg='';render();return true}
-  catch(e){driveMsg='Google Driveにつながりませんでした。URLを確かめてください。';render();return false}}
-// 自動バックアップ：保存のたびに端末内の別の保管場所（IndexedDB）へ控えを残す（最新30回分）
-function idb(){return new Promise((ok,ng)=>{const r=indexedDB.open('expense-backup',1);r.onupgradeneeded=()=>r.result.createObjectStore('snaps',{keyPath:'t'});r.onsuccess=()=>ok(r.result);r.onerror=()=>ng(r.error)})}
-async function backup(){try{const db=await idb(),tx=db.transaction('snaps','readwrite'),st=tx.objectStore('snaps');
-  st.put({t:Date.now(),items:JSON.parse(JSON.stringify(items))});
-  const ks=await new Promise(ok=>{const q=st.getAllKeys();q.onsuccess=()=>ok(q.result)});ks.sort((a,b)=>a-b).slice(0,Math.max(0,ks.length-30)).forEach(k=>st.delete(k))}catch(e){}}
-async function lastBackup(){try{const db=await idb();return await new Promise(ok=>{const q=db.transaction('snaps').objectStore('snaps').getAll();q.onsuccess=()=>{const a=q.result.sort((x,y)=>y.t-x.t);ok(a[0]||null)};q.onerror=()=>ok(null)})}catch(e){return null}}
-try{navigator.storage?.persist?.()}catch(e){}
+function lsSave(){try{localStorage.setItem(LS,JSON.stringify(items))}catch(e){}backup();cloudMark()}
+// クラウド保存：自分だけが見られるGitHubの非公開リポジトリ task-backup に、記入のたびに自動で保存（経費帳簿アプリと同じ方式・同じ鍵）
+const CM='expense-cloud-v1';
+const cm=()=>{try{return JSON.parse(localStorage.getItem(CM))||{}}catch(e){return{}}};
+const setCm=o=>{try{localStorage.setItem(CM,JSON.stringify({...cm(),...o}))}catch(e){}};
+const CLOUD_OWNER=(location.hostname.match(/^([^.]+)\.github\.io$/)||[])[1]||'goodluck4newyear-cmd';
+const CLOUD_REPO='task-backup',CLOUD_FILE='shishutsu.json';
+const CLOUD_API='https://api.github.com/repos/'+CLOUD_OWNER+'/'+CLOUD_REPO+'/contents/'+CLOUD_FILE;
+const cloudToken=()=>cm().token||'';
+const fmtAt=ms=>{const d=new Date(ms);return d.getFullYear()+'/'+(d.getMonth()+1)+'/'+d.getDate()+' '+pad(d.getHours())+':'+pad(d.getMinutes())};
+let cloudT=null,cloudBusy=false;
+function cloudMark(){if(!cloudToken())return;setCm({dirty:true,edit:Date.now()});clearTimeout(cloudT);cloudT=setTimeout(cloudPush,3000)}
+const b64=str=>{const u=new TextEncoder().encode(str);let s='';for(let i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s)};
+const cloudHeaders=(t)=>({Authorization:'Bearer '+(t||cloudToken()),Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'});
+async function cloudSha(){const r=await fetch(CLOUD_API+'?t='+Date.now(),{headers:cloudHeaders(),cache:'no-store'});if(r.status===404)return null;if(!r.ok)throw r;return(await r.json()).sha}
+function cloudFail(r){const st=r&&r.status;
+  const msg=st===401?'GitHubの鍵が無効か、期限が切れています。新しい鍵を入れ直してください。'
+    :st===403||st===404?'バックアップ用のリポジトリに書き込めません。鍵の権限を確認してください。'
+    :navigator.onLine===false||!st?'':'クラウドに保存できませんでした（'+st+'）。あとでもう一度送ります。';
+  if(msg)setCm({error:msg})}
+async function cloudPush(force){
+  clearTimeout(cloudT);
+  if(!cloudToken()||cloudBusy||!cm().dirty)return false;
+  if(!items.length&&force!==true){setCm({dirty:false});return false} // 空のアプリでクラウドの控えを上書きしない
+  if(navigator.onLine===false)return false;
+  cloudBusy=true;
+  try{const at=Date.now(),body=JSON.stringify({app:'支出記録',savedAt:at,items:items.slice().sort((a,b)=>a.date.localeCompare(b.date))},null,1);
+    for(let i=0;i<2;i++){let sha=cm().sha;if(sha===undefined||i)sha=await cloudSha();
+      const r=await fetch(CLOUD_API,{method:'PUT',headers:{...cloudHeaders(),'Content-Type':'application/json'},body:JSON.stringify({message:'支出記録 '+fmtAt(at),content:b64(body),...(sha?{sha}:{})})});
+      if(r.ok){const j=await r.json();setCm({sha:j.content.sha,at,error:''});
+        if((cm().edit||0)<=at)setCm({dirty:false});else cloudT=setTimeout(cloudPush,3000);
+        refreshCloud();return true}
+      if(r.status!==409&&r.status!==422){cloudFail(r);break}}}
+  catch(e){cloudFail(e instanceof Response?e:null)}
+  finally{cloudBusy=false}
+  refreshCloud();if(cm().dirty&&!cm().error)cloudT=setTimeout(cloudPush,60000);return false}
+async function cloudPull(){const r=await fetch(CLOUD_API+'?t='+Date.now(),{headers:{...cloudHeaders(),Accept:'application/vnd.github.raw+json'},cache:'no-store'});
+  if(r.status===404)throw new Error('none');if(!r.ok){cloudFail(r);throw new Error('http')}return r.json()}
+function cloudState(){const m=cm();
+  if(!m.token)return{text:'まだ設定していません。設定すると、記入のたびに自動でクラウド（あなただけが見られるGitHubの非公開リポジトリ「'+CLOUD_REPO+'」）に保存します。経費帳簿アプリと同じ鍵が使えます。'};
+  if(m.error)return{bad:true,text:m.error};
+  return{text:(m.at?'最後に保存: '+fmtAt(m.at):'まだ保存していません')+(m.dirty?'（未送信の変更あり。電波があるときに自動で送ります）':'（最新の状態を保存済み）')}}
+function refreshCloud(){const el=$('cloudSt');if(el){const c=cloudState();el.textContent=c.text;el.style.color=c.bad?'var(--warn)':''}}
+addEventListener('online',()=>{if(cm().dirty)cloudPush()});
+async function cloudSetup(tok){
+  if(!/^(github_pat_|ghp_)\w+$/.test(tok)){toast('github_pat_ で始まる鍵を貼り付けてください');return}
+  if(navigator.onLine===false){toast('電波がつながってから設定してください');return}
+  toast('確認しています…');
+  try{const h=cloudHeaders(tok);
+    const rr=await fetch('https://api.github.com/repos/'+CLOUD_OWNER+'/'+CLOUD_REPO,{headers:h,cache:'no-store'});
+    if(rr.status===401){toast('鍵が無効です。もう一度確認してください');return}
+    if(!rr.ok){toast('リポジトリ「'+CLOUD_REPO+'」が見つかりません。鍵の設定を確認してください');return}
+    const repo=await rr.json();
+    if(!repo.private){toast('リポジトリ「'+CLOUD_REPO+'」が公開になっています。非公開にしてから設定してください');return}
+    if(repo.permissions&&!repo.permissions.push){toast('鍵に書き込みの権限がありません');return}
+    const fr=await fetch(CLOUD_API+'?t='+Date.now(),{headers:h,cache:'no-store'});
+    const exists=fr.ok,sha=exists?(await fr.json()).sha:null;
+    setCm({token:tok,sha,error:'',at:0});
+    if(exists&&!items.length){setCm({dirty:false});toast('設定しました。クラウドに前のデータがあります。「クラウドから戻す」で戻せます');render();return}
+    setCm({dirty:true,edit:Date.now()});render();
+    const ok=await cloudPush();toast(ok?'設定しました。いまのデータをクラウドに保存しました':'設定しましたが、保存に失敗しました');render()}
+  catch(e){toast('確認できませんでした。電波を確認してください')}}
+
 function merge(arr){let n=0;for(const r of arr){if(!r||!/^\d{4}-\d{2}-\d{2}$/.test(r.date)||!(Number(r.amount)>=0))continue;
   const x={id:String(r.id||('e'+Date.now().toString(36)+Math.random().toString(36).slice(2,8))),date:r.date,item:String(r.item||'').slice(0,80),cat:String(r.cat||'その他'),amount:Math.round(Number(r.amount)),ts:Number(r.ts)||Date.now()};
   const i=items.findIndex(v=>v.id===x.id);if(i>=0)items[i]=x;else items.push(x);n++}
@@ -203,16 +239,14 @@ function render(){
     ${ent.length?`<h2>カテゴリ別（${+m}月）</h2>`+ent.map(([c,v])=>`<div class="bar"><span>${esc(c)}</span><i style="width:${Math.max(2,v/max*100)}%"></i><span class="n">${yen(v)}</span></div>`).join(''):''}
     <h2>月ごとの支出</h2>${mon.length?mon.map(([k,v])=>`<button class="bar mrow${k===cur?' cur':''}" data-m="${esc(k)}"><span>${+k.slice(0,4)}年${+k.slice(5)}月</span><i style="width:${Math.max(2,v/mmax*100)}%"></i><span class="n">${yen(v)}</span></button>`).join(''):'<p class="empty">まだ記録がありません。</p>'}</div>`;
   }else{
-    main.innerHTML=`<button class="tool" id="copy">${+m}月の記録をCSVでコピー</button><button class="tool" id="copyall">すべての記録をCSVでコピー</button><textarea id="imp" rows="5" placeholder="ここにCSV（日付,カテゴリ,内容,金額）を貼り付け" style="width:100%;box-sizing:border-box;margin-top:12px;padding:10px;border:1px solid #ccc;border-radius:10px;font:inherit"></textarea><button class="tool" id="doimp" type="button">貼り付けたデータを取り込む</button><button class="tool" id="dl" type="button">バックアップをファイルに保存</button>${driveHtml()}<p class="note">${online?'記録はアカウントに保存され、スマホでもPCでも同じ内容が見られます。':'記録はこの端末に保存し、記入のたびに自動でバックアップ（最新30回分）を取っています。機種変更の前などは「バックアップをファイルに保存」で控えを残してください。'}</p>`;
+    main.innerHTML=`<button class="tool" id="copy">${+m}月の記録をCSVでコピー</button><button class="tool" id="copyall">すべての記録をCSVでコピー</button><textarea id="imp" rows="5" placeholder="ここにCSV（日付,カテゴリ,内容,金額）を貼り付け" style="width:100%;box-sizing:border-box;margin-top:12px;padding:10px;border:1px solid #ccc;border-radius:10px;font:inherit"></textarea><button class="tool" id="doimp" type="button">貼り付けたデータを取り込む</button><button class="tool" id="dl" type="button">バックアップをファイルに保存</button>${cloudHtml()}<p class="note">${online?'記録はアカウントに保存され、スマホでもPCでも同じ内容が見られます。':'記録はこの端末に保存し、記入のたびに自動でバックアップ（最新30回分）を取っています。機種変更の前などは「バックアップをファイルに保存」で控えを残してください。'}</p>`;
   }
 }
 
-function driveHtml(){const u=gsUrl(),last=Number(localStorage.getItem(GST)||0),d=last?new Date(last):null;
-  const ts=d?`${d.getMonth()+1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`:'まだ';
-  return `<div style="padding:16px 14px;border-bottom:1px solid var(--line)"><div style="font-size:17px;font-weight:600;margin-bottom:6px">Google Driveに自動保存</div>`+
-  (u?`<p class="note" style="padding:0;margin:0 0 8px">接続中です。記入するたびにスプレッドシートへ保存します。最後に保存：${ts}</p><button type="button" id="gsoff" style="color:var(--warn);min-height:40px">接続を解除</button>`
-   :`<p class="note" style="padding:0;margin:0 0 8px">スプレッドシートのウェブアプリURLを貼り付けて「接続」を押してください。</p><input id="gsurl" type="url" placeholder="https://script.google.com/macros/s/…/exec" style="width:100%;height:44px;border:1px solid var(--line);border-radius:10px;padding:0 10px;background:var(--bg)"><button class="go" type="button" id="gson" style="margin-top:8px;height:44px">接続</button>`)+
-  (driveMsg?`<p class="note" style="padding:8px 0 0;color:var(--warn)">${esc(driveMsg)}</p>`:'')+`</div>`}
+function cloudHtml(){const c=cloudState();
+  return `<div style="padding:16px 14px;border-bottom:1px solid var(--line)"><div style="font-size:17px;font-weight:600;margin-bottom:6px">クラウドに自動保存</div><p class="note" id="cloudSt" style="padding:0;margin:0 0 10px;${c.bad?'color:var(--warn)':''}">${esc(c.text)}</p>`+
+  (cloudToken()?`<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="go" type="button" id="cloudNow" style="width:auto;padding:0 16px;height:44px">今すぐ保存</button><button type="button" id="cloudRestore" style="border:1px solid var(--line);border-radius:12px;padding:0 16px;height:44px">クラウドから戻す</button><button type="button" id="cloudOff" style="color:var(--warn);padding:0 10px;height:44px">鍵を外す</button></div>`
+   :`<input id="cloudTok" placeholder="github_pat_…" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="GitHubの鍵" style="width:100%;height:44px;border:1px solid var(--line);border-radius:10px;padding:0 10px;background:var(--bg)"><button class="go" type="button" id="cloudSet" style="margin-top:8px;height:44px">鍵を設定する</button>`)+`</div>`}
 function openSheet(x){
   editing=x?.id||null;delArm=false;
   $('amount').value=x?x.amount:'';$('item').value=x?x.item:'';$('date').value=x?x.date:(cur===today().slice(0,7)?today():cur+'-01');
@@ -232,10 +266,13 @@ $('mask').addEventListener('click',closeSheet);
 $('main').addEventListener('click',async e=>{
   const r=e.target.closest('.row');if(r){openSheet(items.find(x=>x.id===r.dataset.id));return}
   const mr=e.target.closest('.mrow');if(mr){cur=mr.dataset.m;tab='list';render();$('main').scrollTop=0;return}
-  if(e.target.closest('#gson')){const u=$('gsurl').value.trim();if(!/^https:\/\/script\.google(usercontent)?\.com\//.test(u)){toast('URLが正しくありません');return}
-    try{localStorage.setItem(GS,u);localStorage.removeItem(GST)}catch(err){}toast('接続しています…');
-    if(await pullDrive(true)){toast('Google Driveに接続しました')}else{try{localStorage.removeItem(GS)}catch(err){}render()}return}
-  if(e.target.closest('#gsoff')){try{localStorage.removeItem(GS);localStorage.removeItem(GST)}catch(err){}driveMsg='';render();toast('接続を解除しました');return}
+  if(e.target.closest('#cloudSet')){cloudSetup($('cloudTok').value.trim());return}
+  if(e.target.closest('#cloudNow')){setCm({dirty:true,edit:Date.now(),error:''});toast('保存しています…');const ok=await cloudPush(true);toast(ok?'クラウドに保存しました':'保存できませんでした');render();return}
+  if(e.target.closest('#cloudRestore')){toast('読み込んでいます…');
+    try{const d=await cloudPull();const arr=Array.isArray(d)?d:d.items;if(!Array.isArray(arr)||!arr.length){toast('クラウドにまだデータがありません');return}
+      await backup();items=[];const n=merge(arr);render();toast(n+'件をクラウドから戻しました')}
+    catch(err){toast(err.message==='none'?'クラウドにまだデータがありません':'クラウドから読めませんでした')}return}
+  if(e.target.closest('#cloudOff')){setCm({token:'',error:'',dirty:false,sha:undefined});toast('鍵を外しました。クラウドへの保存を止めました');render();return}
   if(e.target.closest('#dl')){const q=s=>'"'+String(s).replace(/"/g,'""')+'"';
     const csv='\ufeff'+['日付,カテゴリ,内容,金額',...items.slice().sort((a,b)=>a.date.localeCompare(b.date)).map(x=>[x.date,q(x.cat),q(x.item),x.amount].join(','))].join('\n');
     const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='支出記録_'+today()+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);return}
@@ -272,10 +309,11 @@ addEventListener('claude:export',e=>e.detail.setRows('#main',items.slice().sort(
 items=lsLoad();
 render();
 // 新しい版が公開されていたら自動で切り替える（古い版のキャッシュ対策）
-const APP_VER='2026-12-20c';
+const APP_VER='2026-12-20d';
 async function checkVer(){try{const t=await (await fetch(location.pathname+'?t='+Date.now(),{cache:'no-store'})).text();const m=t.match(/APP_VER='([^']+)'/);
   if(m&&m[1]!==APP_VER&&sessionStorage.getItem('ver-try')!==m[1]){sessionStorage.setItem('ver-try',m[1]);location.replace(location.pathname+'?v='+encodeURIComponent(m[1]))}}catch(e){}}
-checkVer();pullDrive(false);document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkVer();pullDrive(false)}});
+checkVer();document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkVer()});
+if(cm().dirty)setTimeout(cloudPush,2000);
 // 端末の保存データが消えていたら、自動バックアップから元に戻す
 if(!items.length)lastBackup().then(b=>{if(b?.items?.length&&!items.length){items=b.items;try{localStorage.setItem(LS,JSON.stringify(items))}catch(e){}render();toast('バックアップから復元しました')}});
 (async()=>{
