@@ -242,6 +242,11 @@ addEventListener('claude:export',e=>e.detail.setRows('#main',items.slice().sort(
 
 items=lsLoad();
 render();
+// 新しい版が公開されていたら自動で切り替える（古い版のキャッシュ対策）
+const APP_VER='2026-12-20b';
+async function checkVer(){try{const t=await (await fetch(location.pathname+'?t='+Date.now(),{cache:'no-store'})).text();const m=t.match(/APP_VER='([^']+)'/);
+  if(m&&m[1]!==APP_VER&&sessionStorage.getItem('ver-try')!==m[1]){sessionStorage.setItem('ver-try',m[1]);location.replace(location.pathname+'?v='+encodeURIComponent(m[1]))}}catch(e){}}
+checkVer();document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkVer()});
 // 端末の保存データが消えていたら、自動バックアップから元に戻す
 if(!items.length)lastBackup().then(b=>{if(b?.items?.length&&!items.length){items=b.items;try{localStorage.setItem(LS,JSON.stringify(items))}catch(e){}render();toast('バックアップから復元しました')}});
 (async()=>{
